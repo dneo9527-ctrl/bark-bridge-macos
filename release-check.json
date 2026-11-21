@@ -1,20 +1,20 @@
 {
   "version": "2.6.2",
-  "build": 58,
-  "tag": "v2.6.2-preview.9",
+  "build": 62,
+  "tag": "v2.6.2-preview.13",
   "channel": "preview",
   "license": "MIT",
-  "verification_status": "resizable_shared_navigation_and_native_phone_icon",
+  "verification_status": "local62_verified_for_publisher_handoff",
   "signature": "ad-hoc; not Developer ID or notarized",
-  "base_public_main": "2e7cdd78cf4be2cec9cd87d9fd3b89741753b01d",
-  "python_test_executions_per_interpreter": 356,
-  "python_test_passed_per_interpreter": 355,
+  "base_public_main": "c7cde168709257a088f783f3dcbb1eef7739e3ed",
+  "python_test_executions_per_interpreter": 380,
+  "python_test_passed_per_interpreter": 379,
   "python_test_skipped_per_interpreter": 1,
   "skip_reason": "Optional real Codex CLI test; Hook behavior unchanged.",
-  "native_build": "Apple Silicon passed",
+  "native_build": "Apple Silicon build62 and first-install package passed; ad-hoc deep strict signature verified",
   "new_daemons": 0,
   "installed_config_read": false,
-  "publication": "Publisher candidate; exact-commit CI and new preview.9 archive/download checks required; oldpreview52/stable49/held51 preserved",
+  "publication": "Build 62 prepared for preview handoff. Public Build 58 links retained pending publication.",
   "relocation": {
     "bookmark": "ordinary macOS CFURL bookmark",
     "launcher": "stable manage.py launch-app",
@@ -32,7 +32,8 @@
     "Intel and macOS13 physical device",
     "long-term idle battery impact",
     "iPhone receipt of native source test not confirmed",
-    "native real question/completion and dynamicHook neutrality: blocked by model unavailable;own testcancelled"
+    "Native Antigravity real question/completion and dynamic hook neutrality. Earlier test encountered an unavailable model.",
+    "Physical iPhone rendering of an icon from the new automatic resolver."
   ],
   "interpreters": [
     "system Python3.9.6",
@@ -82,10 +83,10 @@
       "subagents/CLI/IDE",
       "other Stop hooks causing continuation"
     ],
-    "validation": "Existing native hook tests retained;356 tests per interpreter,355pass/1optionalCLI skip reported by developer. Publisher reruns exact source CI. Real native question/completion and dynamicneutrality remain blocked by developer modelunavailable, phone icon/receipt not confirmed.",
+    "validation": "Existing native hook regressions retained; final62 source suites ran 380 tests per interpreter,379pass/1optionalCLI skip. Real native question/completion and dynamic neutrality remain unverified after earlier model-unavailable test; native phone icon receipt not newly confirmed.",
     "phone_icon": "official Google static full-colorPNG, fetched by iPhone; no Mac image worker"
   },
-  "publisher_docs_only": true,
+  "publisher_docs_only": false,
   "unified_navigation": {
     "window": "user-resizable; one shared frame, remembered across panel launches",
     "default_points": [
@@ -129,7 +130,25 @@
     "program_commit": "3be2c04b3828feee30ce9c924bcff60216e1715e",
     "scope": "prior nativehookimplementation; not currentcandidateidentity"
   },
-  "local_installed_build": 58,
+  "local_installed_build": 62,
   "publisher_runtime_changes": false,
-  "frozen_program_commit": "046568d198c2c046a1693b786c2a3bfa8e3e7be1"
+  "automatic_phone_icons": {
+    "scope": "Added application exact bundle identity; explicit public builtins first, Apple Lookup exact ID otherwise",
+    "transport": "fixed HTTPS Apple endpoint, single macSoftware/software catalog query, no redirects, bounded curl transfer/process and batch budget",
+    "cache": "0600 phone-icons.json;30daypositive/1daymissing/1hourunavailable",
+    "sender": "cache only; no lookup, retry or daemon",
+    "legacy": "once per settings-panel launch bounded pass; per-source manual rediscovery",
+    "private_app_upload": false,
+    "route_mute_quiet_archive_permissions": "unchanged",
+    "public_probe": "Telegram exact ID yielded downloadable PNG; Chrome exact ID returned no result; actual legacy Shortcuts identity and generic multi-entity query yielded Apple artwork before build62",
+    "physical_iphone_display": "not verified for new generic mechanism",
+    "coverage_boundary": "unlisted/private/region-unavailable applications can remain on Bark default icon",
+    "native_identity": "Logical shortcuts legacy application-without-path and builtin sources verified against actual com.apple.shortcuts system App before generic lookup; no stored source migration or fixed artwork URL",
+    "focused_tests": 24,
+    "review": "Independent cache identity and UI notification-flow review passed;24focused icon tests pass; actual legacy Shortcuts verified with generic Apple artwork before build62",
+    "installed_shortcuts": "Verified on installed Build 62. Historical Shortcuts source resolved to Apple artwork, downloaded a JPEG, and subsequent cache read made no lookup."
+  },
+  "python_test_note": "System first parallel run hit the existing 2-second template worker timeout while native compilation was active; unchanged source full system rerun passed. Distribution3.13 full run passed. Timeout was not relaxed.",
+  "local_installation": "Signed 61 to 62 program update completed with live menu readiness and five matching runtime files. Existing private file metadata preserved.",
+  "artifact_audit": "35 checks passed for Build 62 first-install and signed update packages."
 }

@@ -35,6 +35,12 @@ STATE = BASE / "state.sqlite3"
 LOG = BASE / "events.jsonl"
 SOURCES = BASE / "sources.json"
 RULES = BASE / "rules.json"
+PHONE_ICONS = BASE / "phone-icons.json"
+PHONE_ICON_SCHEMA = 1
+PHONE_ICON_POSITIVE_TTL = 30 * 86400
+PHONE_ICON_NEGATIVE_TTL = 86400
+PHONE_ICON_RETRY_TTL = 3600
+PHONE_ICON_BUDGET = 6.0
 STATUSES = {"accepted", "partial", "send_failed", "not_configured", "disabled", "source_disabled", "unknown_source", "no_devices_enabled", "deduplicated", "enabled", "quiet_hours", "route_no_targets", "unknown_device"}
 REASONS = {"accepted", "partial", "dns_error", "connect_error", "timeout", "tls_error", "transport_error", "http_auth", "endpoint_missing", "rate_limited", "server_error", "request_rejected", "api_rejected", "invalid_response", "sender_unavailable", "unknown_error", "multiple_failures", "local_config_error", "invalid_rules", "not_configured", "disabled", "source_disabled", "unknown_source", "no_devices_enabled", "quiet_hours", "route_no_targets", "unknown_device", "deduplicated"}
 KINDS = {"complete", "battery", "test", "permission", "question", "application", "source_test", "control"}
@@ -50,6 +56,208 @@ SOURCE_ICONS = {
     "codex": "https://raw.githubusercontent.com/dneo9527-ctrl/bark-bridge-macos/c664b67c01a44e9ed698dfccc69d1c6b5d1763b4/docs/media/codex-source-icon.png",
     "com.google.antigravity": "https://antigravity.google/assets/image/brand/antigravity-icon__full-color.png",
 }
+# A built-in integration may use a logical source ID rather than its app's
+# bundle ID. Bind identity and the native app location; artwork still follows
+# the same verified public-catalog resolver used for every added .app.
+NATIVE_SOURCE_APPS = {
+    "shortcuts": {"bundle_id": "com.apple.shortcuts", "path": "/System/Applications/Shortcuts.app"},
+}
+
+
+def phone_icon_bundle_id(source_id):
+    return NATIVE_SOURCE_APPS.get(source_id, {}).get("bundle_id", source_id)
+
+
+def phone_icon_url(value, provider=None):
+    """Accept public image URLs only; never copy private endpoints into APNs."""
+    if not isinstance(value, str) or not 1 <= len(value) <= 2048:
+        return None
+    try:
+        parsed = urllib.parse.urlsplit(value)
+        host = parsed.hostname or ""
+        if (parsed.scheme != "https" or parsed.username or parsed.password or parsed.query or parsed.fragment
+                or parsed.port not in (None, 443) or not parsed.path or any(c.isspace() or ord(c) < 32 for c in value)):
+            return None
+        if provider == "apple" and not (host == "mzstatic.com" or host.endswith(".mzstatic.com")):
+            return None
+        if provider == "builtin" and value not in SOURCE_ICONS.values():
+            return None
+        if provider not in ("apple", "builtin"):
+            return None
+    except (ValueError, TypeError):
+        return None
+    return value
+
+
+def read_phone_icons():
+    try:
+        if PHONE_ICONS.is_symlink() or PHONE_ICONS.stat().st_size > 1048576:
+            return {}
+        raw = json.loads(PHONE_ICONS.read_text())
+        return raw["icons"] if raw.get("version") == PHONE_ICON_SCHEMA and isinstance(raw.get("icons"), dict) else {}
+    except (OSError, ValueError, TypeError, AttributeError, KeyError):
+        return {}
+
+
+def phone_icon_record(source_id, icons=None):
+    if source_id in SOURCE_ICONS:
+        return {"status": "ready", "provider": "builtin", "url": SOURCE_ICONS[source_id]}
+    record = (read_phone_icons() if icons is None else icons).get(source_id)
+    if not isinstance(record, dict):
+        return {"status": "pending", "provider": "none"}
+    provider = record.get("provider")
+    url = phone_icon_url(record.get("url"), provider) if provider == "apple" and record.get("bundle_id") == phone_icon_bundle_id(source_id) else None
+    if url:
+        return {**record, "status": "ready", "provider": provider, "url": url}
+    status = record.get("status")
+    return {"status": status if status in ("missing", "unavailable", "pending") else "unavailable", "provider": "none"}
+
+
+def phone_icon_metadata(source_id, icons=None):
+    record = phone_icon_record(source_id, icons)
+    return {"status": record["status"], "provider": record["provider"]}
+
+
+def cached_phone_icon(source_id):
+    return phone_icon_record(source_id).get("url")
+
+
+def source_bundle_id(source):
+    """Read just public app metadata, not app data, and require source identity."""
+    if source.get("id") in SOURCE_ICONS:
+        return source["id"]
+    binding = NATIVE_SOURCE_APPS.get(source.get("id"))
+    if binding is not None:
+        # Historical templates are application sources with no app path. The
+        # reserved logical ID is bound here, never a caller-provided app path.
+        if source.get("type") != "builtin" and not (source.get("type") == "application" and "path" not in source):
+            return None
+        path = binding["path"]
+        expected = binding["bundle_id"]
+    else:
+        if source.get("type") != "application" or not isinstance(source.get("path"), str):
+            return None
+        path = source["path"]
+        expected = source.get("id")
+    try:
+        app = Path(path)
+        if not app.is_absolute() or app.suffix.lower() != ".app" or not app.is_dir():
+            return None
+        info_path = app / "Contents/Info.plist"
+        if not 1 <= info_path.stat().st_size <= 2097152:
+            return None
+        bundle = plistlib.loads(info_path.read_bytes()).get("CFBundleIdentifier")
+        if (not isinstance(bundle, str) or not re.fullmatch(r"[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+", bundle)
+                or len(bundle) > 200 or bundle != expected):
+            return None
+        return bundle
+    except (OSError, ValueError, TypeError, AttributeError, plistlib.InvalidFileException):
+        return None
+
+
+def lookup_phone_icon(bundle_id, timeout=2.0):
+    """Only a public bundle identifier is sent, never the app path or its icon."""
+    if not isinstance(bundle_id, str) or len(bundle_id) > 200 or not re.fullmatch(r"[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+", bundle_id):
+        return {"status": "missing", "provider": "none"}
+    query = urllib.parse.urlencode({"bundleId": bundle_id, "entity": "macSoftware,software", "limit": 20})
+    duration = max(0.1, min(2.0, timeout))
+    try:
+        # No redirects: a changed catalog endpoint stays unavailable rather than
+        # forwarding app identities elsewhere. Both the process and transfer end.
+        response = subprocess.run(["/usr/bin/curl", "--disable", "--silent", "--show-error", "--fail",
+                                   "--connect-timeout", str(duration), "--max-time", str(duration),
+                                   "--max-filesize", "262144", "--retry", "0", "--proto", "=https",
+                                   "--header", "Accept: application/json", "--url",
+                                   "https://itunes.apple.com/lookup?" + query],
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=duration + 0.3)
+        if response.returncode != 0 or len(response.stdout) > 262144:
+            return {"status": "unavailable", "provider": "none"}
+        data = json.loads(response.stdout)
+        results = data.get("results")
+        if not isinstance(results, list) or len(results) > 100:
+            return {"status": "unavailable", "provider": "none"}
+        for item in results:
+            if not isinstance(item, dict) or item.get("bundleId") != bundle_id:
+                continue
+            for field in ("artworkUrl512", "artworkUrl100", "artworkUrl60"):
+                url = phone_icon_url(item.get(field), "apple")
+                if url:
+                    return {"status": "ready", "provider": "apple", "url": url}
+        return {"status": "missing", "provider": "none"}
+    except Exception:
+        return {"status": "unavailable", "provider": "none"}
+
+
+def refresh_phone_icons(source_id=None, force=False, source_ids=None):
+    """One bounded maintenance pass. Notification workers never call this."""
+    # Resolve original producer records; source_list adds UI-only app paths.
+    entries = _source_entries()
+    wanted = set(source_ids) if source_ids is not None else None
+    if source_id:
+        entries = [entry for entry in entries if entry.get("id") == source_id]
+        if not entries:
+            return {"ok": False, "error": "unknown_source"}
+    elif wanted is not None:
+        entries = [entry for entry in entries if entry.get("id") in wanted]
+    icons = read_phone_icons()
+    now = time.time()
+    deadline = time.monotonic() + PHONE_ICON_BUDGET
+    changed = {}
+    jobs = []
+    for source in entries:
+        sid = source.get("id")
+        if safe_id(sid, None) is None:
+            continue
+        if sid in SOURCE_ICONS:
+            continue
+        bundle = source_bundle_id(source)
+        previous = icons.get(sid, {})
+        if not isinstance(previous, dict): previous = {}
+        checked = previous.get("checked_at", 0)
+        previous_url = phone_icon_record(sid, icons).get("url")
+        ttl = PHONE_ICON_POSITIVE_TTL if previous_url else (PHONE_ICON_NEGATIVE_TTL if previous.get("status") == "missing" else PHONE_ICON_RETRY_TTL)
+        valid_record = bool(previous_url) or (previous.get("provider") == "none" and previous.get("status") in ("missing", "unavailable"))
+        fresh = (valid_record and previous.get("bundle_id") == bundle and isinstance(checked, (int, float)) and not isinstance(checked, bool)
+                 and math.isfinite(checked) and 0 <= now - checked < ttl)
+        if not force and fresh:
+            continue
+        if bundle is None:
+            # Built-in integrations and stale/moved apps have no verified catalog identity.
+            if previous_url:
+                continue
+            changed[sid] = {"bundle_id": None, "status": "missing", "provider": "none", "checked_at": now}
+        else:
+            jobs.append((sid, bundle, previous))
+
+    def resolve(job):
+        sid, bundle, previous = job
+        remaining = deadline - time.monotonic()
+        if remaining <= 0.1:
+            return None
+        result = lookup_phone_icon(bundle, timeout=remaining)
+        if result.get("status") == "unavailable" and phone_icon_record(sid, {sid: previous}).get("url"):
+            result = {**previous, "status": "ready"}
+        return sid, {**result, "bundle_id": bundle, "checked_at": now}
+
+    if jobs:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, len(jobs))) as pool:
+            for result in pool.map(resolve, jobs):
+                if result is not None:
+                    changed[result[0]] = result[1]
+    if changed:
+        private_dir()
+        fd = os.open(str(BASE / ".phone-icons.lock"), os.O_CREAT | os.O_RDWR, 0o600)
+        with os.fdopen(fd, "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            current = read_phone_icons()
+            for sid, record in changed.items():
+                old = current.get(sid, {})
+                checked = old.get("checked_at") if isinstance(old, dict) else None
+                if not isinstance(checked, (int, float)) or isinstance(checked, bool) or not math.isfinite(checked) or checked > now + 300 or checked <= record["checked_at"]:
+                    current[sid] = record
+            atomic_json(PHONE_ICONS, {"version": PHONE_ICON_SCHEMA, "icons": current})
+        icons = current
+    return {"ok": True, "icons": {entry["id"]: phone_icon_metadata(entry["id"], icons) for entry in entries if safe_id(entry.get("id"), None) is not None}}
 
 QUESTION_TOOLS = re.compile(r"(?:^|__|\.)(?:request_user_input|request_user_input_async|ask_user|ask_user_question)$")
 CONTEXT = f"""Local user preference: use the codex-bark-wait skill before asking a question or presenting choices that require a reply. Read {BASE / "skill/SKILL.md"}. The user requested chat names and short question/option previews on their existing Bark phone. Supply the minimal question and choice labels to wait --preview-json through stdin, never credentials, commands or transcripts. Failures must not block work. PermissionRequest and supported question tools have hooks. Do not change permissions or approve actions. Never read or print the Bark config or any account credential."""
@@ -710,7 +918,7 @@ def effective_enabled(data):
     return bool(data.get("enabled")) or (float(data.get("resume_at", 0)) > 0 and time.time() >= float(data["resume_at"]))
 
 
-def source_list():
+def _source_entries():
     if SOURCES.exists():
         data = json.loads(SOURCES.read_text())
         entries = data["sources"]
@@ -725,12 +933,24 @@ def source_list():
     return entries
 
 
+def source_list():
+    icons = read_phone_icons()
+    rows = []
+    for entry in _source_entries():
+        row = {**entry, "phone_icon": phone_icon_metadata(entry.get("id"), icons)}
+        binding = NATIVE_SOURCE_APPS.get(entry.get("id"))
+        if binding is not None and source_bundle_id(entry) == binding["bundle_id"]:
+            row["path"] = binding["path"]
+        rows.append(row)
+    return rows
+
+
 def modify_sources(operation):
     private_dir()
     fd = os.open(str(BASE / ".sources.lock"), os.O_CREAT | os.O_RDWR, 0o600)
     with os.fdopen(fd, "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        entries = source_list()
+        entries = _source_entries()
         result = operation(entries)
         atomic_json(SOURCES, {"version": 1, "sources": entries})
         return result
@@ -897,7 +1117,7 @@ def send_target(device, title, body, group, source_id=None):
         # Codex reminders remain in phone Bark history, including generic previews.
         # Preserve the existing archive policy for every other source/legacy caller.
         if source_id in ("codex", "agy-console", "com.google.antigravity"): payload["isArchive"] = "1"
-        icon = SOURCE_ICONS.get(source_id)
+        icon = cached_phone_icon(source_id)
         if icon: payload["icon"] = icon
         result = subprocess.run([
             "/usr/bin/curl", "--silent", "--show-error", "--connect-timeout", "4",
@@ -1122,6 +1342,9 @@ def source_metadata(entries, mutes=None):
         row = {"id": entry["id"], "name": entry["name"][:80], "type": "builtin" if entry.get("type") == "builtin" else "application",
                "enabled": bool(entry.get("enabled", True)), "status": entry.get("status") if entry.get("status") in ("connected", "observed", "pending") else "pending",
                "mute_until": mute_until}
+        icon = entry.get("phone_icon", {})
+        row["phone_icon"] = {"status": icon.get("status") if isinstance(icon, dict) and icon.get("status") in ("ready", "missing", "unavailable", "pending") else "pending",
+                             "provider": icon.get("provider") if isinstance(icon, dict) and icon.get("provider") in ("builtin", "apple", "none") else "none"}
         if isinstance(entry.get("path"), str): row["path"] = entry["path"]
         rows.append(row)
     return rows
@@ -1217,7 +1440,7 @@ def configure_json():
 
 def main():
     parser = argparse.ArgumentParser(description="Codex Bark local notifier (never prints secrets)")
-    parser.add_argument("action", choices=["hook", "wait", "notify", "agy-event", "antigravity-hook", "test", "configure", "status", "snapshot", "set-enabled", "pause-for", "configure-json", "sources-list", "source-add", "source-toggle", "source-remove", "source-test", "source-mute", "devices-migrate", "devices-list", "device-add", "device-toggle", "device-rename", "device-remove", "device-test", "test-json", "policy-get", "quiet-set", "route-set", "events-set", "preview-set", "diagnose", "history", "battery-event", "preset-set", "template-enable", "template-notify", "_worker"])
+    parser.add_argument("action", choices=["hook", "wait", "notify", "agy-event", "antigravity-hook", "test", "configure", "status", "snapshot", "set-enabled", "pause-for", "configure-json", "sources-list", "source-icons-refresh", "source-add", "source-toggle", "source-remove", "source-test", "source-mute", "devices-migrate", "devices-list", "device-add", "device-toggle", "device-rename", "device-remove", "device-test", "test-json", "policy-get", "quiet-set", "route-set", "events-set", "preview-set", "diagnose", "history", "battery-event", "preset-set", "template-enable", "template-notify", "_worker"])
     parser.add_argument("--event", choices=["pre-tool", "stop"])
     parser.add_argument("value", nargs="?", choices=["on", "off", "toggle"])
     parser.add_argument("--session", default="")
@@ -1225,6 +1448,7 @@ def main():
     parser.add_argument("--id", default="")
     parser.add_argument("--source", default="Mac 应用")
     parser.add_argument("--source-id", default="")
+    parser.add_argument("--refresh", action="store_true", help="Refresh a cached phone source icon")
     parser.add_argument("--source-enabled", choices=["on", "off", "toggle"])
     parser.add_argument("--seconds", type=int, default=0)
     parser.add_argument("--device-id", default="")
@@ -1300,9 +1524,13 @@ def main():
         respond(pause_for(args.seconds))
     elif args.action == "sources-list":
         print(json.dumps({"ok": True, "sources": source_list()}, ensure_ascii=False))
+    elif args.action == "source-icons-refresh":
+        respond(refresh_phone_icons(args.source_id or None, force=args.refresh))
     elif args.action == "source-add":
         data = json.loads(sys.stdin.buffer.read(65536))
         added = add_sources(data.get("paths", []))
+        try: refresh_phone_icons(source_ids=added)
+        except Exception: pass
         respond({"ok": True, "added": added})
     elif args.action in ("source-toggle", "source-remove"):
         if args.action == "source-toggle" and args.source_enabled is None:
@@ -1372,5 +1600,5 @@ if __name__ == "__main__":
         main()
     except (Exception, KeyboardInterrupt):
         # Notifications are advisory. Never emit a hook policy decision or exit 2.
-        if len(sys.argv) > 1 and sys.argv[1] in ("preset-set", "template-enable", "snapshot", "policy-get", "quiet-set", "route-set", "events-set", "preview-set", "source-mute", "diagnose", "history", "set-enabled", "pause-for", "sources-list", "source-add", "source-toggle", "source-remove", "source-test", "configure-json", "devices-migrate", "devices-list", "device-add", "device-toggle", "device-rename", "device-remove", "device-test", "test-json"):
+        if len(sys.argv) > 1 and sys.argv[1] in ("preset-set", "template-enable", "snapshot", "policy-get", "quiet-set", "route-set", "events-set", "preview-set", "source-mute", "diagnose", "history", "set-enabled", "pause-for", "sources-list", "source-icons-refresh", "source-add", "source-toggle", "source-remove", "source-test", "configure-json", "devices-migrate", "devices-list", "device-add", "device-toggle", "device-rename", "device-remove", "device-test", "test-json"):
             print(json.dumps({"ok": False, "error": "operation_failed"}))

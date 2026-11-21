@@ -7,3 +7,5 @@ Codex 名称、标识及图稿权利归 OpenAI；本项目的 MIT 许可不授�
 Bark Bridge 自身的陶瓷铃铛由本项目设计流程生成，与上述来源标识区分。
 
 Antigravity 手机通知使用 Google [官方 Press Assets](https://antigravity.google/press) 提供的彩色图标：`https://antigravity.google/assets/image/brand/antigravity-icon__full-color.png`。这是由 iPhone 按 Bark 的 `icon` 字段直接获取的公开图片，不包含设备或会话信息；本机不为获取图片增加网络请求或常驻进程。Google 可能调整该静态资源，手机网络也可能影响加载；旧通知不会追溯补图。Antigravity 名称和图稿权利归 Google，项目的 MIT 许可不授予第三方商标或图稿权利，本项目与 Google 无官方关联或背书。
+
+自动识别的其他应用图标仅引用 Apple Lookup 为精确 Bundle ID 返回的公开 Apple 图片 CDN 地址，不提取上传本地图稿，不在仓库重新分发。应用商标与图稿权利仍归各权利人；本项目的 MIT 许可不包含这些权利，也不表示任何官方关联。Lookup 的应用标识匹配不保证对应特定 macOS 版本的图稿。无匹配时保留手机 Bark 默认图标。

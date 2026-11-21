@@ -1085,7 +1085,7 @@ def uninstall():
     if m.get("cc_switch_common_updated") is True:
         update_common("", remove=True)
     # Delete the secret and local notification state. Keep code/backups for review/rollback.
-    for pattern in ("config.json", "state.sqlite3*", "events*.jsonl", "menu-state.json", "sources.json", ".sources.lock", ".log.lock", ".config.lock", "rules.json", ".rules.lock"):
+    for pattern in ("config.json", "state.sqlite3*", "events*.jsonl", "menu-state.json", "sources.json", ".sources.lock", "phone-icons.json", ".phone-icons.lock", ".log.lock", ".config.lock", "rules.json", ".rules.lock"):
         for p in BASE.glob(pattern):
             p.unlink(missing_ok=True)
     gui = m.get("menu_app")

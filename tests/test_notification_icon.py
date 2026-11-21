@@ -57,7 +57,7 @@ class NotificationIconTests(unittest.TestCase):
         self.assertNotIn('icon', payload)
         self.assertEqual(payload['isArchive'], '0')
 
-    def test_non_codex_sources_do_not_inherit_icon_from_group_label(self):
+    def test_sources_without_cached_artwork_do_not_inherit_icon_from_group_label(self):
         sources = [
             {'id': 'claude-code', 'name': 'Claude Code', 'type': 'application', 'enabled': True},
             {'id': 'other-app', 'name': 'Codex', 'type': 'application', 'enabled': True},

@@ -267,6 +267,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     var sourceEntries: [[String: Any]] = []
     var selectedSourceID = "codex"
     var sourceTable: NSTableView?
+    var sourceCountLabel: NSTextField?
     var deviceWindow: NSWindow?
     var deviceTable: NSTableView?
     var deviceCountLabel: NSTextField?
@@ -292,6 +293,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     var reloadAfterSave = false
     var loadGeneration = 0
     let backendQueue = DispatchQueue(label: "local.codex.bark.panel.backend", qos: .userInitiated)
+    let phoneIconQueue = DispatchQueue(label: "local.codex.bark.panel.phone-icons", qos: .utility)
+    var automaticPhoneIconsStarted = false
+    var phoneIconRefreshIDs: Set<String> = []
     var events: [[String: Any]] = []
     var latestEvent: [String: Any]?
     var sourceRoutes: [String: [String]] = [:]
@@ -521,6 +525,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         if window != nil { updateWindow() }
         sourceTable?.reloadData()
         writeMenuStatus()
+        refreshPhoneIconsOnce()
+    }
+
+    // Resolve legacy sources once per panel launch, independently of settings saves.
+    // Notification delivery never runs this lookup or waits for the panel.
+    func refreshPhoneIconsOnce() {
+        guard panelOnly, !automaticPhoneIconsStarted else { return }
+        automaticPhoneIconsStarted = true
+        phoneIconQueue.async {
+            let result = backend(["source-icons-refresh"], timeout: 30)
+            DispatchQueue.main.async {
+                guard result["ok"] as? Bool == true, let icons = result["icons"] as? [String: [String: Any]] else { return }
+                var changed = false
+                for index in self.sourceEntries.indices {
+                    guard let id = self.sourceEntries[index]["id"] as? String, let icon = icons[id] else { continue }
+                    let previous = self.sourceEntries[index]["phone_icon"] as? [String: Any] ?? [:]
+                    if previous["status"] as? String != icon["status"] as? String || previous["provider"] as? String != icon["provider"] as? String {
+                        self.sourceEntries[index]["phone_icon"] = icon
+                        changed = true
+                    }
+                }
+                // Only metadata changed: keep the currently tracked source menu and rows alive.
+                if changed { self.announceSettings() }
+            }
+        }
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) { reload(); rebuildMenu(menu) }
@@ -672,7 +701,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         for view in pageSlot.subviews { view.removeFromSuperview() }
         detailLabel = nil; lastLabel = nil; lastTitleLabel = nil; lastTimeLabel = nil; memoryLabel = nil; loginButton = nil
         testButton = nil; lowMemoryButton = nil; normalModeButton = nil; historyText = nil; sourceHint = nil
-        sourceTable = nil; historyTable = nil; presetButton = nil
+        sourceTable = nil; sourceCountLabel = nil; historyTable = nil; presetButton = nil
         historyResultPopup = nil; historySourcePopup = nil; historyCountLabel = nil; quietButton = nil; healthButton = nil
         startupSwitch = nil; residentSwitch = nil; batterySwitch = nil; modeHint = nil
         updateSwitch = nil; updateButton = nil; updateLabel = nil
@@ -790,7 +819,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             let help = button("接入说明", #selector(sourceHelp), link: true)
             help.image = NSImage(systemSymbolName: "info.circle", accessibilityDescription: nil)
             help.imagePosition = .imageLeading
-            let footer = row([label("\(sourceEntries.count) 个来源", size: 11, color: .secondaryLabelColor), spacer(), help])
+            sourceCountLabel = label("", size: 11, color: .secondaryLabelColor)
+            let footer = row([sourceCountLabel!, spacer(), help])
             content = column([top, group, footer], spacing: 10)
             for view in [top, group, footer] { view.widthAnchor.constraint(equalTo: content.widthAnchor).isActive = true }
         default:
@@ -865,6 +895,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
     func updateWindow() {
         updateSoftwareControls()
+        sourceCountLabel?.stringValue = loading && sourceEntries.isEmpty ? "正在读取来源…" : "\(sourceEntries.count) 个来源"
         var pausedText = "已暂停"
         if resumeAt > Date().timeIntervalSince1970 {
             let date = DateFormatter(); date.dateFormat = "HH:mm"
@@ -1414,6 +1445,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         let test = NSMenuItem(title: "发送测试", action: #selector(testSource), keyEquivalent: "")
         test.target = self; test.isEnabled = configured && enabled && source["enabled"] as? Bool == true && !busy
         menu.addItem(test)
+        if source["path"] as? String != nil || ["codex", "com.google.antigravity", "shortcuts", "claude-code"].contains(sender.sourceID) {
+            let icon = NSMenuItem(title: phoneIconSummary(source), action: #selector(showPhoneIconInfo), keyEquivalent: "")
+            icon.target = self
+            menu.addItem(icon)
+            let refresh = NSMenuItem(title: phoneIconRefreshIDs.contains(sender.sourceID) ? "正在识别手机图标…" : "重新识别手机图标", action: #selector(refreshSelectedPhoneIcon), keyEquivalent: "")
+            refresh.target = self; refresh.isEnabled = !phoneIconRefreshIDs.contains(sender.sourceID) && !busy
+            menu.addItem(refresh)
+        }
         if source["id"] as? String == "codex" {
             let types = NSMenuItem(title: "提醒类型…", action: #selector(editCodexEvents), keyEquivalent: "")
             types.target = self; types.isEnabled = !busy && policyHealthy; menu.addItem(types)
@@ -1448,6 +1487,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         menu.autoenablesItems = false
         DispatchQueue.main.async {
             menu.popUp(positioning: nil, at: NSPoint(x: sender.bounds.maxX, y: sender.bounds.maxY), in: sender)
+        }
+    }
+
+    func phoneIconSummary(_ source: [String: Any]) -> String {
+        let metadata = source["phone_icon"] as? [String: Any] ?? [:]
+        switch metadata["status"] as? String ?? "pending" {
+        case "ready":
+            return metadata["provider"] as? String == "apple" ? "手机图标：已自动识别 · Apple" : "手机图标：已自动识别"
+        case "missing": return "手机图标：未找到公开图源"
+        case "unavailable": return "手机图标：暂无法识别"
+        default: return "手机图标：待自动识别"
+        }
+    }
+
+    @objc func showPhoneIconInfo() {
+        guard let source = selectedSource() else { return }
+        alert(phoneIconSummary(source), "添加应用时会按应用标识自动查找公开图标；打开面板后，会限时尝试补齐已有来源。不会上传本机应用或图标。\nApple 图稿可能来自其他平台版本；没有对应应用或找不到公开图源时，手机沿用 Bark 默认图标，推送照常发送。识别成功不代表手机已实际加载。")
+    }
+
+    @objc func refreshSelectedPhoneIcon() {
+        guard let source = selectedSource(), let id = source["id"] as? String, !busy,
+              !phoneIconRefreshIDs.contains(id) else { return }
+        phoneIconRefreshIDs.insert(id)
+        phoneIconQueue.async {
+            let result = backend(["source-icons-refresh", "--source-id", id, "--refresh"], timeout: 30)
+            DispatchQueue.main.async {
+                self.phoneIconRefreshIDs.remove(id)
+                self.reload()
+                if result["ok"] as? Bool == true { self.announceSettings() }
+                else { self.alert("手机图标暂未更新", "本次识别未完成，请稍后重试。现有推送不受影响；找不到公开图源时会使用 Bark 默认图标。") }
+            }
         }
     }
 
@@ -1702,7 +1772,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         stateLabel = nil; detailLabel = nil; lastLabel = nil; memoryLabel = nil
         toggleButton = nil; loginButton = nil; testButton = nil; lowMemoryButton = nil
         pushSwitch = nil; pageControl = nil; pageSlot = nil; normalModeButton = nil; historyText = nil; sourceHint = nil
-        sourceTable = nil
+        sourceTable = nil; sourceCountLabel = nil
         startupSwitch = nil; residentSwitch = nil; batterySwitch = nil; modeHint = nil
         if panelOnly || zeroResident { NSApp.terminate(nil) }
         else { writeMenuStatus() }
